@@ -3,7 +3,7 @@
 ; Результат: ZapretManager-Setup-<version>.exe
 
 #define MyAppName "Zapret Manager"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.4.0"
 #define MyAppPublisher "sedachkaa"
 #define MyAppURL "https://github.com/sedachkaa/zapret-manager"
 #define MyAppExeName "ZapretManager.exe"

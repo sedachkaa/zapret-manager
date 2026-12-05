@@ -29,7 +29,7 @@ USER_AGENT = "zapret-manager/1.0"
 # Версия встроенного рабочего конфига (app/assets/creator_configs).
 # Меняется при обновлении конфига, чтобы он переустановился у всех,
 # даже если версия самой обёртки не изменилась.
-BUNDLED_CONFIG_VERSION = "0.3.0-1.10.4"
+BUNDLED_CONFIG_VERSION = "0.4.0-1.10.4"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 

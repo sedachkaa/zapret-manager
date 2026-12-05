@@ -124,6 +124,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "first_launch_done": False,
     # Версия автоматически установленного рабочего конфига.
     "last_creator_config_version": "0.0.0",
+    # Hosts-фиксы (вкладка «Hosts-фиксы»).
+    "hosts_discord_enabled": False,
+    "hosts_spotify_enabled": False,
+    "hosts_spotify_ip": "217.60.179.6",
 }
 
 

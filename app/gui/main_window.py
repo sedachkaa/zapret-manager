@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
 import time
 import traceback
@@ -15,7 +16,7 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from app.core import autostart, self_updater, updater
+from app.core import autostart, hosts_manager, self_updater, updater
 from app.core.config import APP_DATA_DIR, APP_INSTALL_DIR, Config
 from app.core.tgproxy_manager import TgProxyManager
 from app.core.zapret_manager import BUNDLED_CONFIG_VERSION, ZapretManager
@@ -49,6 +50,7 @@ class MainWindow(ctk.CTk):
         self.cfg = cfg
         self.zapret = ZapretManager(cfg)
         self.tgproxy = TgProxyManager(cfg)
+        self.hosts = hosts_manager.HostsManager()
 
         # ---- журнал в файл ----
         self.log_dir = APP_DATA_DIR / "logs"
@@ -92,12 +94,14 @@ class MainWindow(ctk.CTk):
 
         self.tab_zapret = ctk.CTkFrame(self.content, fg_color="transparent")
         self.tab_tgproxy = ctk.CTkFrame(self.content, fg_color="transparent")
+        self.tab_hosts = ctk.CTkFrame(self.content, fg_color="transparent")
         self.tab_updates = ctk.CTkFrame(self.content, fg_color="transparent")
         self.tab_settings = ctk.CTkFrame(self.content, fg_color="transparent")
 
         self._pages = {
             "zapret": self.tab_zapret,
             "tgproxy": self.tab_tgproxy,
+            "hosts": self.tab_hosts,
             "updates": self.tab_updates,
             "settings": self.tab_settings,
         }
@@ -106,6 +110,7 @@ class MainWindow(ctk.CTk):
 
         self._build_zapret_tab()
         self._build_tgproxy_tab()
+        self._build_hosts_tab()
         self._build_updates_tab()
         self._build_settings_tab()
         self._build_status_bar()
@@ -155,6 +160,7 @@ class MainWindow(ctk.CTk):
         items = [
             ("zapret", "Zapret"),
             ("tgproxy", "Telegram Proxy"),
+            ("hosts", "Hosts-фиксы"),
             ("updates", "Обновления"),
             ("settings", "Настройки"),
         ]
@@ -177,6 +183,8 @@ class MainWindow(ctk.CTk):
             row=8, column=0, padx=20, pady=(0, 16), sticky="w")
 
     def _show_page(self, name: str) -> None:
+        if name == "hosts":
+            self._refresh_hosts_status()
         for key, frame in self._pages.items():
             if key == name:
                 frame.tkraise()
@@ -995,6 +1003,348 @@ class MainWindow(ctk.CTk):
             self.set_status("Ошибка обновления — подробности в журнале")
 
     # ============================================================
+    #  ВКЛАДКА HOSTS
+    # ============================================================
+
+    def _build_hosts_tab(self) -> None:
+        tab = self.tab_hosts
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(5, weight=1)
+
+        status_card = ctk.CTkFrame(
+            tab, corner_radius=10, fg_color=CARD_FG,
+            border_width=1, border_color=CARD_BORDER)
+        status_card.grid(row=0, column=0, padx=PAD_SECTION,
+                         pady=(PAD_SECTION, 4), sticky="ew")
+        status_card.grid_columnconfigure(1, weight=1)
+
+        self.hosts_indicator = ctk.CTkLabel(
+            status_card, text="●", font=ctk.CTkFont(size=18),
+            text_color=("gray60", "gray50"))
+        self.hosts_indicator.grid(row=0, column=0, padx=(14, 6),
+                                  pady=(10, 2), sticky="nw")
+
+        self.hosts_status = ctk.CTkLabel(
+            status_card, text="проверка...", anchor="w",
+            font=ctk.CTkFont(size=13, weight="bold"))
+        self.hosts_status.grid(row=0, column=1, padx=(0, 12),
+                               pady=(10, 2), sticky="ew")
+
+        self.hosts_details = ctk.CTkLabel(
+            status_card, text="", anchor="w", justify="left",
+            text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11),
+            wraplength=1000)
+        self.hosts_details.grid(row=1, column=0, columnspan=2,
+                                padx=16, pady=(0, 8), sticky="w")
+
+        row = ctk.CTkFrame(status_card, fg_color="transparent")
+        row.grid(row=2, column=0, columnspan=2, padx=14,
+                 pady=(0, 12), sticky="ew")
+
+        self.hosts_buttons: list[ctk.CTkButton] = []
+        for i, (label, command, bold) in enumerate([
+            ("✅  Применить", self._on_hosts_apply, True),
+            ("🔄  Обновить", self._refresh_hosts_status, False),
+            ("📂  Открыть hosts", self._on_hosts_open, False),
+            ("🧹  Удалить правки", self._on_hosts_clear, False),
+        ]):
+            btn = ctk.CTkButton(
+                row, text=label, command=command,
+                width=200 if i == 0 else 165, height=36,
+                font=ctk.CTkFont(size=12,
+                                 weight="bold" if bold else "normal"))
+            btn.grid(row=0, column=i, padx=4, pady=PAD_BTN, sticky="w")
+            self.hosts_buttons.append(btn)
+            if i == 0:
+                self.hosts_apply_btn = btn
+
+        # ---- Discord ----
+        card, body = self._make_card(tab, title="Discord — вложения и картинки")
+        card.grid(row=1, column=0, padx=PAD_SECTION, pady=4, sticky="ew")
+
+        self.hosts_discord_var = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(
+            body, text="Включить фикс загрузки вложений",
+            variable=self.hosts_discord_var,
+            font=ctk.CTkFont(size=12, weight="bold")).grid(
+            row=0, column=0, padx=4, pady=(0, 6), sticky="w")
+
+        ctk.CTkLabel(
+            body, text=hosts_manager.DISCORD_PRESET.description,
+            anchor="w", justify="left", wraplength=980,
+            text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
+            row=1, column=0, padx=4, pady=0, sticky="w")
+
+        # ---- Spotify ----
+        card, body = self._make_card(tab, title="Spotify — обход блокировки")
+        card.grid(row=2, column=0, padx=PAD_SECTION, pady=4, sticky="ew")
+
+        self.hosts_spotify_var = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(
+            body, text="Включить hosts-фикс Spotify",
+            variable=self.hosts_spotify_var,
+            font=ctk.CTkFont(size=12, weight="bold")).grid(
+            row=0, column=0, columnspan=2, padx=4, pady=(0, 6), sticky="w")
+
+        preset_row = ctk.CTkFrame(body, fg_color="transparent")
+        preset_row.grid(row=1, column=0, columnspan=2, padx=4,
+                        pady=(0, 6), sticky="ew")
+
+        ctk.CTkLabel(preset_row, text="Пресет:",
+                     font=ctk.CTkFont(size=11)).grid(
+            row=0, column=0, padx=(0, 8), sticky="w")
+
+        titles = [preset.title for preset in hosts_manager.SPOTIFY_PRESETS]
+        self.hosts_spotify_preset = ctk.CTkOptionMenu(
+            preset_row, values=titles, width=320,
+            font=ctk.CTkFont(size=11), dropdown_font=ctk.CTkFont(size=11))
+        self.hosts_spotify_preset.grid(row=0, column=1, padx=(0, 8), sticky="w")
+
+        preferred = self.cfg.get("hosts_spotify_ip",
+                                 hosts_manager.DEFAULT_SPOTIFY_IP)
+        preset = hosts_manager.SPOTIFY_PRESET_BY_IP.get(str(preferred))
+        if preset:
+            self.hosts_spotify_preset.set(preset.title)
+
+        self.hosts_test_btn = ctk.CTkButton(
+            preset_row, text="🔍  Проверить пресеты",
+            command=self._on_hosts_test_spotify, width=180, height=30)
+        self.hosts_test_btn.grid(row=0, column=2, padx=(0, 8), sticky="w")
+        self.hosts_buttons.append(self.hosts_test_btn)
+
+        self.hosts_spotify_test = ctk.CTkLabel(
+            body, text="Проверка покажет, какие IP сейчас отвечают TLS.",
+            anchor="w", justify="left", wraplength=980,
+            text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11))
+        self.hosts_spotify_test.grid(row=2, column=0, columnspan=2,
+                                     padx=4, pady=(0, 6), sticky="w")
+
+        ctk.CTkLabel(
+            body,
+            text=("После включения перезапустите Spotify. Регион аккаунта "
+                  "(Account → Edit personal info) должен совпадать с регионом "
+                  "прокси. Чтобы статус появился в Discord, отвяжите и заново "
+                  "привяжите Spotify в Manage Apps."),
+            anchor="w", justify="left", wraplength=980,
+            text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
+            row=3, column=0, columnspan=2, padx=4, pady=0, sticky="w")
+
+        # ---- Как это устроено ----
+        card, body = self._make_card(tab, title="Как это устроено")
+        card.grid(row=3, column=0, padx=PAD_SECTION, pady=4, sticky="ew")
+        ctk.CTkLabel(
+            body,
+            text=("Записи хранятся одним блоком между маркерами "
+                  "«ZapretManager BEGIN/END». Остальной hosts, включая ваши "
+                  "ручные строки, не меняется. Перед каждой записью создаётся "
+                  "резервная копия рядом с файлом (hosts.zm-backup-…), после "
+                  "записи сбрасывается DNS-кэш. Для изменения нужны права "
+                  "администратора — приложение запрашивает их при старте."),
+            anchor="w", justify="left", wraplength=980,
+            text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
+            row=0, column=0, padx=4, pady=0, sticky="w")
+
+        ctk.CTkLabel(tab, text="Журнал:", anchor="w",
+                     font=ctk.CTkFont(size=12, weight="bold")).grid(
+            row=4, column=0, padx=PAD_SECTION + 6, pady=(6, 0), sticky="w")
+        self.hosts_log = ctk.CTkTextbox(tab, wrap="word", height=150)
+        self.hosts_log.grid(row=5, column=0, padx=PAD_SECTION,
+                            pady=(4, PAD_SECTION), sticky="nsew")
+
+    def _selected_spotify_preset(self):
+        title = self.hosts_spotify_preset.get()
+        return hosts_manager.SPOTIFY_PRESET_BY_TITLE.get(title)
+
+    def _refresh_hosts_status(self) -> None:
+        state = self.hosts.check()
+
+        if state.error:
+            status = "Не удалось прочитать hosts"
+            color = STATUS_ERROR
+        elif state.discord_active and state.spotify_ip:
+            status = f"Активны: Discord и Spotify ({state.spotify_ip})"
+            color = STATUS_OK
+        elif state.discord_active:
+            status = "Активен фикс Discord"
+            color = STATUS_OK
+        elif state.spotify_ip:
+            status = f"Активен фикс Spotify ({state.spotify_ip})"
+            color = STATUS_OK
+        elif state.entries:
+            status = "В hosts есть записи Zapret Manager"
+            color = STATUS_WARN
+        elif state.manual_discord_ip or state.manual_spotify_ip:
+            parts = []
+            if state.manual_discord_ip:
+                parts.append(f"Discord вручную: {state.manual_discord_ip}")
+            if state.manual_spotify_ip:
+                parts.append(f"Spotify вручную: {state.manual_spotify_ip}")
+            status = " • ".join(parts) + " (не в блоке)"
+            color = STATUS_WARN
+        else:
+            status = "Фиксы не включены"
+            color = STATUS_NEUTRAL
+
+        self.hosts_status.configure(text=status, text_color=color)
+        self.hosts_indicator.configure(text_color=color)
+
+        details = [f"Файл: {state.hosts_path}"]
+        if not state.is_admin:
+            details.append("нет прав администратора — запись недоступна")
+        if state.last_backup:
+            details.append(f"последний бэкап: {state.last_backup.name}")
+        details.append(f"записей в блоке: {len(state.entries)}")
+        if state.error:
+            details.append(state.error)
+        self.hosts_details.configure(text="   •   ".join(details))
+
+        if self.hosts_discord_var.get() != state.discord_active:
+            self.hosts_discord_var.set(state.discord_active)
+
+        spotify_preset = (
+            hosts_manager.SPOTIFY_PRESET_BY_IP.get(state.spotify_ip)
+            if state.spotify_ip else None
+        )
+        if self.hosts_spotify_var.get() != bool(spotify_preset):
+            self.hosts_spotify_var.set(bool(spotify_preset))
+        if spotify_preset:
+            self.hosts_spotify_preset.set(spotify_preset.title)
+
+        try:
+            self.hosts_apply_btn.configure(
+                state="normal" if state.is_admin else "disabled")
+        except Exception:
+            pass
+
+    def _on_hosts_apply(self) -> None:
+        entries: list[hosts_manager.HostEntry] = []
+        if self.hosts_discord_var.get():
+            entries.extend(hosts_manager.DISCORD_PRESET.entries)
+
+        spotify_preset = None
+        if self.hosts_spotify_var.get():
+            spotify_preset = self._selected_spotify_preset()
+            if spotify_preset is None:
+                messagebox.showwarning("Hosts",
+                                       "Не выбран пресет Spotify.",
+                                       parent=self)
+                return
+            entries.extend(spotify_preset.entries)
+
+        if not entries:
+            messagebox.showinfo(
+                "Hosts", "Сначала включите хотя бы один фикс.", parent=self)
+            return
+
+        if not messagebox.askyesno(
+            "Изменить hosts",
+            f"Будет изменён системный файл hosts.\n\n"
+            f"Записей: {len(entries)}.\n"
+            f"Перед изменением создаётся резервная копия.\n\nПродолжить?",
+            parent=self,
+        ):
+            return
+
+        def done(res) -> None:
+            self.log("hosts", f"→ {res.summary()}")
+            if res.backup:
+                self.log("hosts", f"   бэкап: {res.backup.name}")
+            self._refresh_hosts_status()
+            if res.ok:
+                self.cfg.set("hosts_discord_enabled",
+                             self.hosts_discord_var.get())
+                self.cfg.set("hosts_spotify_enabled",
+                             self.hosts_spotify_var.get())
+                if spotify_preset:
+                    self.cfg.set("hosts_spotify_ip",
+                                 spotify_preset.entries[0].ip)
+                self.cfg.save()
+                self.set_status("hosts обновлён")
+                messagebox.showinfo(
+                    "Hosts",
+                    "Готово. Записи применены, DNS-кэш сброшен.",
+                    parent=self)
+            else:
+                self.set_status("Не удалось изменить hosts")
+                messagebox.showerror("Hosts", res.message, parent=self)
+
+        self._run_async(
+            "Обновление hosts",
+            work=lambda: self.hosts.apply(entries),
+            on_done=done,
+            tab="hosts",
+        )
+
+    def _on_hosts_clear(self) -> None:
+        if not messagebox.askyesno(
+            "Удалить правки",
+            "Удалить все записи Zapret Manager из hosts?\n"
+            "Остальные строки файла останутся как есть.",
+            parent=self,
+        ):
+            return
+
+        def done(res) -> None:
+            self.log("hosts", f"→ {res.summary()}")
+            self._refresh_hosts_status()
+            if res.ok:
+                self.cfg.set("hosts_discord_enabled", False)
+                self.cfg.set("hosts_spotify_enabled", False)
+                self.cfg.save()
+                self.set_status("Записи удалены")
+            else:
+                self.set_status("Не удалось изменить hosts")
+
+        self._run_async("Удаление записей", work=self.hosts.clear,
+                        on_done=done, tab="hosts")
+
+    def _on_hosts_open(self) -> None:
+        try:
+            subprocess.Popen(["notepad.exe", str(self.hosts.path)])
+        except Exception:
+            try:
+                os.startfile(str(self.hosts.path))
+            except Exception as e:
+                self.set_status(f"Не удалось открыть hosts: {e}")
+
+    def _on_hosts_test_spotify(self) -> None:
+        def work():
+            results = []
+            for preset in hosts_manager.SPOTIFY_PRESETS:
+                ok, error = self.hosts.test_preset(preset)
+                results.append((preset, ok, error))
+            return results
+
+        def done(results) -> None:
+            lines = []
+            working = []
+            for preset, ok, error in results:
+                ip = preset.entries[0].ip
+                mark = "✓" if ok else "✗"
+                line = f"{mark} {ip}"
+                if not ok:
+                    line += f" — {error}"
+                lines.append(line)
+                if ok:
+                    working.append(preset)
+                self.log("hosts",
+                         f"проверка {ip}: {'OK' if ok else error}")
+
+            color = STATUS_OK if working else STATUS_ERROR
+            self.hosts_spotify_test.configure(text="\n".join(lines),
+                                              text_color=color)
+
+            if working:
+                self.hosts_spotify_preset.set(working[0].title)
+                self.hosts_spotify_var.set(True)
+                self.set_status(f"Рабочих пресетов Spotify: {len(working)}")
+            else:
+                self.set_status("Ни один пресет Spotify не ответил")
+
+        self._run_async("Проверка пресетов Spotify", work=work,
+                        on_done=done, tab="hosts")
+
+    # ============================================================
     #  ВКЛАДКА НАСТРОЙКИ
     # ============================================================
 
@@ -1111,7 +1461,7 @@ class MainWindow(ctk.CTk):
         ts = datetime.now().strftime("%H:%M:%S")
 
         target = {"zapret": self.zapret_log, "tgproxy": self.tgproxy_log,
-                  "updates": self.updates_log}.get(tab)
+                  "hosts": self.hosts_log, "updates": self.updates_log}.get(tab)
         if target is not None:
             target.insert("end", message + "\n")
             try:
@@ -1135,6 +1485,7 @@ class MainWindow(ctk.CTk):
         buttons_map = {
             "zapret": getattr(self, "zapret_buttons", []),
             "tgproxy": getattr(self, "tgproxy_buttons", []),
+            "hosts": getattr(self, "hosts_buttons", []),
             "updates": getattr(self, "updates_buttons", []),
         }
         for btn in buttons_map.get(tab, []):
