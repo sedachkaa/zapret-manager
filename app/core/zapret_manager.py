@@ -29,7 +29,7 @@ USER_AGENT = "zapret-manager/1.0"
 # Версия встроенного рабочего конфига (app/assets/creator_configs).
 # Меняется при обновлении конфига, чтобы он переустановился у всех,
 # даже если версия самой обёртки не изменилась.
-BUNDLED_CONFIG_VERSION = "0.4.0-1.10.4"
+BUNDLED_CONFIG_VERSION = "0.4.1-2.0.0"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
@@ -104,7 +104,7 @@ def _tasklist_pid(image_name: str) -> Optional[int]:
 
 def _list_bypass_processes() -> list[tuple[str, int]]:
     targets = {
-        "winws.exe", "zapretmanager.exe",
+        "winws.exe", "winws2.exe", "zapretmanager.exe",
         "goodbyedpi.exe", "goodbye_dpi.exe",
         "tgwsproxy_windows.exe",
     }
@@ -245,7 +245,14 @@ class ZapretManager:
         return self.zapret_dir / "utils"
 
     @property
+    def winws2_path(self) -> Path:
+        return self.bin_dir / "winws2.exe"
+
+    @property
     def winws_path(self) -> Path:
+        """Активный движок: winws2 (zapret 2.x), иначе winws (1.x)."""
+        if self.winws2_path.exists():
+            return self.winws2_path
         return self.bin_dir / "winws.exe"
 
     @property
@@ -270,7 +277,7 @@ class ZapretManager:
     def is_winws_running(self) -> bool:
         if self._proc is not None and self._proc.poll() is None:
             return True
-        return _tasklist_has("winws.exe")
+        return _tasklist_has("winws2.exe") or _tasklist_has("winws.exe")
 
     def is_service_running(self) -> bool:
         return _sc_query_status(SERVICE_NAME) == "RUNNING"
@@ -287,7 +294,15 @@ class ZapretManager:
     def get_winws_pid(self) -> Optional[int]:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc.pid
-        return _tasklist_pid("winws.exe")
+        return _tasklist_pid("winws2.exe") or _tasklist_pid("winws.exe")
+
+    def _kill_bypass_processes(self) -> list[str]:
+        killed: list[str] = []
+        for name in ("winws2.exe", "winws.exe"):
+            if _tasklist_has(name):
+                _run(["taskkill", "/IM", name, "/F"], timeout=10)
+                killed.append(name)
+        return killed
 
     def get_local_version(self) -> str:
         bat = self.zapret_dir / "service.bat"
@@ -374,9 +389,9 @@ class ZapretManager:
                 _run(["net", "stop", name], timeout=15)
                 lines.append(f"служба {name} остановлена")
 
-        if _tasklist_has("winws.exe"):
-            _run(["taskkill", "/IM", "winws.exe", "/F"], timeout=10)
-            lines.append("winws.exe остановлен")
+        if _tasklist_has("winws2.exe") or _tasklist_has("winws.exe"):
+            killed = self._kill_bypass_processes()
+            lines.append(f"{', '.join(killed)} остановлен")
 
         time.sleep(0.5)
         if not lines:
@@ -397,9 +412,9 @@ class ZapretManager:
 
         if self.is_winws_running():
             pid = self.get_winws_pid()
-            lines.append(f"winws.exe: ЗАПУЩЕН (PID {pid}) ✓")
+            lines.append(f"{self.winws_path.name}: ЗАПУЩЕН (PID {pid}) ✓")
         else:
-            lines.append("winws.exe: не запущен ✗")
+            lines.append(f"{self.winws_path.name}: не запущен ✗")
 
         rc, out, _ = _run(["driverquery", "/FO", "CSV", "/NH"], timeout=10)
         if rc == 0:
@@ -481,6 +496,10 @@ class ZapretManager:
         buf = ""
         for raw in text.splitlines():
             line = raw.rstrip()
+            # Пустые строки внутри caret-продолжения не должны разрывать команду:
+            # в стратегиях zapret 2.x между блоками аргументов есть пустые строки.
+            if not line.strip():
+                continue
             if line.endswith("^"):
                 buf += line[:-1] + " "
             else:
@@ -501,7 +520,8 @@ class ZapretManager:
         s = re.sub(r"%[A-Za-z_~][A-Za-z0-9_~]*%", "", s)
         return s
 
-    def _parse_strategy_bat(self, bat_file: Path) -> Optional[list[str]]:
+    def _parse_strategy_bat(self, bat_file: Path) -> Optional[tuple[str, list[str]]]:
+        """Возвращает (имя exe, аргументы) для winws.exe или winws2.exe."""
         try:
             text = bat_file.read_text(encoding="cp866", errors="replace")
         except OSError as e:
@@ -526,10 +546,11 @@ class ZapretManager:
 
         for line in logical_lines:
             low = line.lower()
-            if "winws.exe" not in low:
+            m = re.search(r"winws2?\.exe", low)
+            if not m:
                 continue
 
-            idx = low.index("winws.exe") + len("winws.exe")
+            idx = m.end()
             rest = line[idx:].lstrip()
             if rest.startswith('"'):
                 rest = rest[1:]
@@ -537,10 +558,12 @@ class ZapretManager:
             rest = rest.replace("%~dp0", zapret_str + "\\")
             rest = rest.replace("..\\", zapret_str + "\\")
             rest = self._substitute(rest, variables)
+            # %LUA% = %~dp0lua\, поэтому %~dp0 появляется уже после подстановки.
+            rest = re.sub(r"%~dp0", lambda _m: zapret_str + "\\", rest, flags=re.IGNORECASE)
 
             tokens = _tokenize_args(rest)
             if tokens:
-                return tokens
+                return (m.group(0), tokens)
         return None
 
     def _get_service_image_path(self) -> Optional[str]:
@@ -559,8 +582,8 @@ class ZapretManager:
         if not image_path:
             return None
         exe, args = _parse_imagepath(image_path)
-        if Path(exe).name.lower() != "winws.exe":
-            print(f"[zapret] ImagePath exe не winws.exe: {exe}")
+        if Path(exe).name.lower() not in ("winws.exe", "winws2.exe"):
+            print(f"[zapret] ImagePath exe не winws/winws2: {exe}")
         return args or None
 
     def install_service(self, strategy_bat: Path) -> ZapretResult:
@@ -569,17 +592,22 @@ class ZapretManager:
         if not strategy_bat.exists():
             return ZapretResult("install", False, f"стратегия не найдена: {strategy_bat}")
 
-        args = self._parse_strategy_bat(strategy_bat)
-        if not args:
-            return ZapretResult("install", False, f"не удалось распарсить {strategy_bat.name}", "проверьте, что в файле есть строка с winws.exe")
+        parsed = self._parse_strategy_bat(strategy_bat)
+        if not parsed:
+            return ZapretResult("install", False, f"не удалось распарсить {strategy_bat.name}", "проверьте, что в файле есть строка с winws.exe или winws2.exe")
 
-        winws = str(self.winws_path)
+        exe_name, args = parsed
+        # zapret 2.x (winws2) ожидает --chdir, как в service.bat.
+        if exe_name == "winws2.exe" and "--chdir" not in args:
+            args = ["--chdir"] + args
+
+        winws = str(self.bin_dir / exe_name)
         args_joined = " ".join(f'"{a}"' if " " in a else a for a in args)
         image_path = f'"{winws}" {args_joined}'
 
         _run(["net", "stop", SERVICE_NAME], timeout=20)
         _run(["sc", "delete", SERVICE_NAME], timeout=15)
-        _run(["taskkill", "/IM", "winws.exe", "/F"], timeout=10)
+        self._kill_bypass_processes()
         time.sleep(0.5)
 
         rc, out, err = _run(["sc", "create", SERVICE_NAME, "binPath=", "placeholder.exe", "DisplayName=", "zapret", "start=", "auto"], timeout=20)
@@ -622,9 +650,9 @@ class ZapretManager:
         else:
             lines.append(f"служба {SERVICE_NAME} не установлена")
 
-        if _tasklist_has("winws.exe"):
-            _run(["taskkill", "/IM", "winws.exe", "/F"], timeout=10)
-            lines.append("winws.exe остановлен")
+        if _tasklist_has("winws2.exe") or _tasklist_has("winws.exe"):
+            killed = self._kill_bypass_processes()
+            lines.append(f"{', '.join(killed)} остановлен")
 
         for name in ("WinDivert", "WinDivert14"):
             rc, _, _ = _run(["sc", "query", name], timeout=5)
@@ -651,11 +679,12 @@ class ZapretManager:
                 return ZapretResult("start", False, "служба zapret уже работает", "Нажмите «Остановить» или согласитесь остановить её автоматически.")
             self._stop_service_only()
 
-        if _tasklist_has("winws.exe"):
-            _run(["taskkill", "/IM", "winws.exe", "/F"], timeout=10)
+        if _tasklist_has("winws2.exe") or _tasklist_has("winws.exe"):
+            self._kill_bypass_processes()
             time.sleep(0.5)
 
         args: Optional[list[str]] = None
+        exe_name = "winws.exe"
         source = "bat"
 
         if self.is_service_installed():
@@ -665,14 +694,19 @@ class ZapretManager:
                 if "--wf-tcp" in joined or "--wf-udp" in joined:
                     args = svc_args
                     source = "service"
+                    image_path = self._get_service_image_path()
+                    if image_path:
+                        exe_name = Path(_parse_imagepath(image_path)[0]).name
 
         if not args:
-            args = self._parse_strategy_bat(strategy_bat)
+            parsed = self._parse_strategy_bat(strategy_bat)
+            if parsed:
+                exe_name, args = parsed
 
         if not args:
             return ZapretResult("start", False, "не удалось получить аргументы", "Ни из ImagePath службы, ни из .bat-файла.")
 
-        cmd = [str(self.winws_path)] + args
+        cmd = [str(self.bin_dir / exe_name)] + args
 
         try:
             self._proc = subprocess.Popen(cmd, cwd=str(self.bin_dir), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True)
@@ -701,7 +735,7 @@ class ZapretManager:
                 details += f"stderr:\n{err_text.strip()}\n\n"
             if out_text.strip():
                 details += f"stdout:\n{out_text.strip()}"
-            return ZapretResult("start", False, f"winws.exe завершился с кодом {code}", details)
+            return ZapretResult("start", False, f"{exe_name} завершился с кодом {code}", details)
 
         return ZapretResult("start", True, f"запущено (PID {self._proc.pid}, стратегия: {strategy_bat.stem})")
 
@@ -721,13 +755,13 @@ class ZapretManager:
                     pass
             self._proc = None
 
-        if _tasklist_has("winws.exe"):
-            _run(["taskkill", "/IM", "winws.exe", "/F"], timeout=10)
+        if _tasklist_has("winws2.exe") or _tasklist_has("winws.exe"):
+            self._kill_bypass_processes()
             killed = True
 
         self._strategy_name = ""
         if killed:
-            return ZapretResult("stop", True, "winws.exe остановлен")
+            return ZapretResult("stop", True, "winws2.exe/winws.exe остановлен")
         return ZapretResult("stop", True, "не был запущен")
 
     def restart_standalone(self, strategy_bat: Path, *, force: bool = False) -> ZapretResult:
@@ -757,9 +791,9 @@ class ZapretManager:
             if rc == 0:
                 _run(["net", "stop", name], timeout=10)
                 lines.append(f"служба {name} остановлена")
-        if _tasklist_has("winws.exe"):
-            _run(["taskkill", "/IM", "winws.exe", "/F"], timeout=10)
-            lines.append("winws.exe убит")
+        if _tasklist_has("winws2.exe") or _tasklist_has("winws.exe"):
+            killed = self._kill_bypass_processes()
+            lines.append(f"{', '.join(killed)} убит")
         self._proc = None
         self._strategy_name = ""
         time.sleep(0.5)
@@ -769,10 +803,14 @@ class ZapretManager:
         if not self.game_filter_flag.exists():
             return "disabled"
         try:
-            mode = self.game_filter_flag.read_text(encoding="utf-8").strip().lower()
+            text = self.game_filter_flag.read_text(encoding="utf-8").strip().lower()
         except OSError:
             return "disabled"
-        return mode if mode in ("all", "tcp", "udp") else "disabled"
+        # Новый формат zapret 2.x: mode=all + диапазоны, старый: просто all/tcp/udp.
+        m = re.search(r"^\s*mode\s*=\s*(all|tcp|udp)\s*$", text, re.MULTILINE)
+        if m:
+            return m.group(1)
+        return text if text in ("all", "tcp", "udp") else "disabled"
 
     def set_game_filter(self, mode: str) -> ZapretResult:
         mode = mode.lower().strip()
@@ -784,7 +822,13 @@ class ZapretManager:
                     self.game_filter_flag.unlink()
                 return ZapretResult("game_filter", True, "игровой фильтр выключен")
             self.utils_dir.mkdir(parents=True, exist_ok=True)
-            self.game_filter_flag.write_text(mode + "\n", encoding="utf-8")
+            # Формат совместим с service.bat zapret 2.x.
+            content = (
+                f"mode={mode}\n"
+                "tcp=1024-65535\n"
+                "udp=1024-65535\n"
+            )
+            self.game_filter_flag.write_text(content, encoding="utf-8")
             return ZapretResult("game_filter", True, f"игровой фильтр: {mode}")
         except OSError as e:
             return ZapretResult("game_filter", False, "ошибка записи", str(e))

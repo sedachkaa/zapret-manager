@@ -392,10 +392,7 @@ class MainWindow(ctk.CTk):
         if service_running:
             text, color = "Служба zapret работает", STATUS_OK
         elif winws_pid:
-            if own_process:
-                text = f"zapret запущен (PID {winws_pid})"
-            else:
-                text = f"winws.exe запущен (PID {winws_pid})"
+            text = f"zapret запущен (PID {winws_pid})"
             color = STATUS_OK
         elif not installed:
             text, color = "Не установлен", STATUS_WARN
