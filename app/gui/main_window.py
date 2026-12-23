@@ -1056,7 +1056,7 @@ class MainWindow(ctk.CTk):
                 self.hosts_apply_btn = btn
 
         # ---- Discord ----
-        card, body = self._make_card(tab, title="Discord — вложения и картинки")
+        card, body = self._make_card(tab, title="Discord — вложения и голосовые чаты")
         card.grid(row=1, column=0, padx=PAD_SECTION, pady=4, sticky="ew")
 
         self.hosts_discord_var = ctk.BooleanVar(value=False)
@@ -1064,13 +1064,63 @@ class MainWindow(ctk.CTk):
             body, text="Включить фикс загрузки вложений",
             variable=self.hosts_discord_var,
             font=ctk.CTkFont(size=12, weight="bold")).grid(
-            row=0, column=0, padx=4, pady=(0, 6), sticky="w")
+            row=0, column=0, padx=4, pady=(0, 4), sticky="w")
 
         ctk.CTkLabel(
             body, text=hosts_manager.DISCORD_PRESET.description,
             anchor="w", justify="left", wraplength=980,
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
             row=1, column=0, padx=4, pady=0, sticky="w")
+
+        voice_row = ctk.CTkFrame(body, fg_color="transparent")
+        voice_row.grid(row=2, column=0, padx=4, pady=(8, 4), sticky="ew")
+
+        self.hosts_discord_voice_var = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(
+            voice_row, text="Включить фикс голосовых чатов",
+            variable=self.hosts_discord_voice_var,
+            font=ctk.CTkFont(size=12, weight="bold")).grid(
+            row=0, column=0, padx=(0, 14), sticky="w")
+
+        ctk.CTkLabel(voice_row, text="Узел:",
+                     font=ctk.CTkFont(size=11)).grid(
+            row=0, column=1, padx=(0, 6), sticky="w")
+
+        voice_titles = [
+            preset.title for preset in hosts_manager.DISCORD_VOICE_PRESETS
+        ]
+        self.hosts_discord_voice_preset = ctk.CTkOptionMenu(
+            voice_row, values=voice_titles, width=300,
+            font=ctk.CTkFont(size=11), dropdown_font=ctk.CTkFont(size=11))
+        self.hosts_discord_voice_preset.grid(
+            row=0, column=2, padx=(0, 8), sticky="w")
+
+        preferred_voice = self.cfg.get("hosts_discord_voice_ip",
+                                       hosts_manager.DEFAULT_DISCORD_VOICE_IP)
+        voice_preset = hosts_manager.DISCORD_VOICE_PRESET_BY_IP.get(
+            str(preferred_voice))
+        if voice_preset:
+            self.hosts_discord_voice_preset.set(voice_preset.title)
+
+        self.hosts_discord_voice_test_btn = ctk.CTkButton(
+            voice_row, text="🔍  Проверить узлы",
+            command=self._on_hosts_test_discord_voice, width=160, height=30)
+        self.hosts_discord_voice_test_btn.grid(
+            row=0, column=3, padx=(0, 8), sticky="w")
+        self.hosts_buttons.append(self.hosts_discord_voice_test_btn)
+
+        ctk.CTkLabel(
+            body, text=hosts_manager.DISCORD_VOICE_DESCRIPTION,
+            anchor="w", justify="left", wraplength=980,
+            text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
+            row=3, column=0, padx=4, pady=0, sticky="w")
+
+        self.hosts_discord_voice_test = ctk.CTkLabel(
+            body, text="Проверка узлов: TLS + WebSocket OP_HELLO.",
+            anchor="w", justify="left", wraplength=980,
+            text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11))
+        self.hosts_discord_voice_test.grid(
+            row=4, column=0, padx=4, pady=(2, 0), sticky="w")
 
         # ---- Spotify ----
         card, body = self._make_card(tab, title="Spotify — обход блокировки")
@@ -1144,7 +1194,7 @@ class MainWindow(ctk.CTk):
         ctk.CTkLabel(tab, text="Журнал:", anchor="w",
                      font=ctk.CTkFont(size=12, weight="bold")).grid(
             row=4, column=0, padx=PAD_SECTION + 6, pady=(6, 0), sticky="w")
-        self.hosts_log = ctk.CTkTextbox(tab, wrap="word", height=150)
+        self.hosts_log = ctk.CTkTextbox(tab, wrap="word", height=110)
         self.hosts_log.grid(row=5, column=0, padx=PAD_SECTION,
                             pady=(4, PAD_SECTION), sticky="nsew")
 
@@ -1152,28 +1202,39 @@ class MainWindow(ctk.CTk):
         title = self.hosts_spotify_preset.get()
         return hosts_manager.SPOTIFY_PRESET_BY_TITLE.get(title)
 
+    def _selected_discord_voice_preset(self):
+        title = self.hosts_discord_voice_preset.get()
+        return hosts_manager.DISCORD_VOICE_PRESET_BY_TITLE.get(title)
+
     def _refresh_hosts_status(self) -> None:
         state = self.hosts.check()
+
+        active = []
+        if state.discord_active:
+            active.append("Discord")
+        if state.discord_voice_ip:
+            active.append(f"голос Discord ({state.discord_voice_ip})")
+        if state.spotify_ip:
+            active.append(f"Spotify ({state.spotify_ip})")
 
         if state.error:
             status = "Не удалось прочитать hosts"
             color = STATUS_ERROR
-        elif state.discord_active and state.spotify_ip:
-            status = f"Активны: Discord и Spotify ({state.spotify_ip})"
-            color = STATUS_OK
-        elif state.discord_active:
-            status = "Активен фикс Discord"
-            color = STATUS_OK
-        elif state.spotify_ip:
-            status = f"Активен фикс Spotify ({state.spotify_ip})"
+        elif active:
+            status = ("Активен: " if len(active) == 1 else "Активны: ") + \
+                ", ".join(active)
             color = STATUS_OK
         elif state.entries:
             status = "В hosts есть записи Zapret Manager"
             color = STATUS_WARN
-        elif state.manual_discord_ip or state.manual_spotify_ip:
+        elif (state.manual_discord_ip or state.manual_spotify_ip
+              or state.manual_discord_voice_ip):
             parts = []
             if state.manual_discord_ip:
                 parts.append(f"Discord вручную: {state.manual_discord_ip}")
+            if state.manual_discord_voice_ip:
+                parts.append(
+                    f"Голос Discord вручную: {state.manual_discord_voice_ip}")
             if state.manual_spotify_ip:
                 parts.append(f"Spotify вручную: {state.manual_spotify_ip}")
             status = " • ".join(parts) + " (не в блоке)"
@@ -1198,6 +1259,15 @@ class MainWindow(ctk.CTk):
         if self.hosts_discord_var.get() != state.discord_active:
             self.hosts_discord_var.set(state.discord_active)
 
+        voice_preset = (
+            hosts_manager.DISCORD_VOICE_PRESET_BY_IP.get(state.discord_voice_ip)
+            if state.discord_voice_ip else None
+        )
+        if self.hosts_discord_voice_var.get() != bool(voice_preset):
+            self.hosts_discord_voice_var.set(bool(voice_preset))
+        if voice_preset:
+            self.hosts_discord_voice_preset.set(voice_preset.title)
+
         spotify_preset = (
             hosts_manager.SPOTIFY_PRESET_BY_IP.get(state.spotify_ip)
             if state.spotify_ip else None
@@ -1217,6 +1287,16 @@ class MainWindow(ctk.CTk):
         entries: list[hosts_manager.HostEntry] = []
         if self.hosts_discord_var.get():
             entries.extend(hosts_manager.DISCORD_PRESET.entries)
+
+        voice_preset = None
+        if self.hosts_discord_voice_var.get():
+            voice_preset = self._selected_discord_voice_preset()
+            if voice_preset is None:
+                messagebox.showwarning("Hosts",
+                                       "Не выбран узел для голоса Discord.",
+                                       parent=self)
+                return
+            entries.extend(voice_preset.entries)
 
         spotify_preset = None
         if self.hosts_spotify_var.get():
@@ -1250,6 +1330,11 @@ class MainWindow(ctk.CTk):
             if res.ok:
                 self.cfg.set("hosts_discord_enabled",
                              self.hosts_discord_var.get())
+                self.cfg.set("hosts_discord_voice_enabled",
+                             self.hosts_discord_voice_var.get())
+                if voice_preset:
+                    self.cfg.set("hosts_discord_voice_ip",
+                                 voice_preset.entries[0].ip)
                 self.cfg.set("hosts_spotify_enabled",
                              self.hosts_spotify_var.get())
                 if spotify_preset:
@@ -1257,9 +1342,11 @@ class MainWindow(ctk.CTk):
                                  spotify_preset.entries[0].ip)
                 self.cfg.save()
                 self.set_status("hosts обновлён")
+                extra = ("\n\nПерезапустите Discord, чтобы подключились "
+                         "голосовые чаты." if voice_preset else "")
                 messagebox.showinfo(
                     "Hosts",
-                    "Готово. Записи применены, DNS-кэш сброшен.",
+                    "Готово. Записи применены, DNS-кэш сброшен." + extra,
                     parent=self)
             else:
                 self.set_status("Не удалось изменить hosts")
@@ -1286,6 +1373,7 @@ class MainWindow(ctk.CTk):
             self._refresh_hosts_status()
             if res.ok:
                 self.cfg.set("hosts_discord_enabled", False)
+                self.cfg.set("hosts_discord_voice_enabled", False)
                 self.cfg.set("hosts_spotify_enabled", False)
                 self.cfg.save()
                 self.set_status("Записи удалены")
@@ -1339,6 +1427,44 @@ class MainWindow(ctk.CTk):
                 self.set_status("Ни один пресет Spotify не ответил")
 
         self._run_async("Проверка пресетов Spotify", work=work,
+                        on_done=done, tab="hosts")
+
+    def _on_hosts_test_discord_voice(self) -> None:
+        def work():
+            results = []
+            for preset in hosts_manager.DISCORD_VOICE_PRESETS:
+                ok, error = self.hosts.test_preset(preset)
+                results.append((preset, ok, error))
+            return results
+
+        def done(results) -> None:
+            lines = []
+            working = []
+            for preset, ok, error in results:
+                ip = preset.entries[0].ip
+                mark = "✓" if ok else "✗"
+                line = f"{mark} {ip}"
+                if not ok:
+                    line += f" — {error}"
+                lines.append(line)
+                if ok:
+                    working.append(preset)
+                self.log("hosts",
+                         f"проверка голоса {ip}: {'OK' if ok else error}")
+
+            color = STATUS_OK if working else STATUS_ERROR
+            self.hosts_discord_voice_test.configure(
+                text="   ".join(lines), text_color=color)
+
+            if working:
+                self.hosts_discord_voice_preset.set(working[0].title)
+                self.hosts_discord_voice_var.set(True)
+                self.set_status(
+                    f"Рабочих узлов голоса Discord: {len(working)}")
+            else:
+                self.set_status("Ни один узел голоса Discord не ответил")
+
+        self._run_async("Проверка узлов голоса Discord", work=work,
                         on_done=done, tab="hosts")
 
     # ============================================================

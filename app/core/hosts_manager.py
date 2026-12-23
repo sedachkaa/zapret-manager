@@ -16,8 +16,10 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -60,6 +62,9 @@ class HostsPreset:
     title: str
     description: str
     entries: tuple[HostEntry, ...]
+    # Способ проверки узла: "tls" — только сертификат, "discord_voice" —
+    # TLS + WebSocket-рукопожатие и OP_HELLO голосового сервера Discord.
+    probe_kind: str = "tls"
 
 
 @dataclass
@@ -89,6 +94,8 @@ class HostsState:
     error: str = ""
     manual_discord_ip: str | None = None
     manual_spotify_ip: str | None = None
+    discord_voice_ip: str | None = None
+    manual_discord_voice_ip: str | None = None
 
 
 # --- Пресеты -------------------------------------------------------------
@@ -107,6 +114,46 @@ DISCORD_PRESET = HostsPreset(
     ),
     entries=(HostEntry(DISCORD_UPLOAD_IP, DISCORD_UPLOAD_HOST),),
 )
+
+DISCORD_VOICE_HOST = "eeu.discord.media"
+
+DISCORD_VOICE_DESCRIPTION = (
+    "Голосовые чаты и звонки идут через "
+    f"wss://{DISCORD_VOICE_HOST}. Если этот адрес не отвечает у вашего "
+    "провайдера, запись направит его на узел Cloudflare с голосовым сервером "
+    "Discord. После включения перезапустите Discord."
+)
+
+# Узлы Cloudflare, которые принимают SNI eeu.discord.media и отдают
+# голосовой OP_HELLO. Основной проверен на живом подключении; остальные —
+# резервные, их можно проверить кнопкой в интерфейсе.
+_DISCORD_VOICE_IPS = (
+    ("162.159.129.235", "Основной узел"),
+    ("162.159.128.235", "Альтернатива 1"),
+    ("162.159.130.235", "Альтернатива 2"),
+    ("162.159.137.234", "Альтернатива 3"),
+    ("162.159.138.234", "Альтернатива 4"),
+)
+
+DISCORD_VOICE_PRESETS: tuple[HostsPreset, ...] = tuple(
+    HostsPreset(
+        id=f"discord_voice:{ip}",
+        title=f"{label} — {ip}",
+        description=DISCORD_VOICE_DESCRIPTION,
+        entries=(HostEntry(ip, DISCORD_VOICE_HOST),),
+        probe_kind="discord_voice",
+    )
+    for ip, label in _DISCORD_VOICE_IPS
+)
+
+DEFAULT_DISCORD_VOICE_IP = _DISCORD_VOICE_IPS[0][0]
+
+DISCORD_VOICE_PRESET_BY_IP = {
+    preset.entries[0].ip: preset for preset in DISCORD_VOICE_PRESETS
+}
+DISCORD_VOICE_PRESET_BY_TITLE = {
+    preset.title: preset for preset in DISCORD_VOICE_PRESETS
+}
 
 SPOTIFY_DOMAINS = (
     "gew1-spclient.spotify.com",
@@ -407,6 +454,12 @@ class HostsManager:
             (entry.ip, entry.host) in present for entry in DISCORD_PRESET.entries
         )
 
+        discord_voice_ip: str | None = None
+        for preset in DISCORD_VOICE_PRESETS:
+            if all((entry.ip, entry.host) in present for entry in preset.entries):
+                discord_voice_ip = preset.entries[0].ip
+                break
+
         spotify_ip: str | None = None
         for preset in SPOTIFY_PRESETS:
             if all((entry.ip, entry.host) in present for entry in preset.entries):
@@ -414,6 +467,7 @@ class HostsManager:
                 break
 
         manual_discord_ip = self._manual_ip(text, DISCORD_UPLOAD_HOST)
+        manual_discord_voice_ip = self._manual_ip(text, DISCORD_VOICE_HOST)
         manual_spotify_ip = None
         for domain in SPOTIFY_DOMAINS:
             manual_spotify_ip = self._manual_ip(text, domain)
@@ -439,6 +493,8 @@ class HostsManager:
             spotify_ip=spotify_ip,
             manual_discord_ip=manual_discord_ip,
             manual_spotify_ip=manual_spotify_ip,
+            discord_voice_ip=discord_voice_ip,
+            manual_discord_voice_ip=manual_discord_voice_ip,
         )
 
     # ---- проверка доступности -----------------------------------------
@@ -464,8 +520,72 @@ class HostsManager:
         except OSError as e:
             return False, str(e)
 
+    @staticmethod
+    def probe_voice(host: str, ip: str, *, timeout: float = 6.0) -> tuple[bool, str]:
+        """
+        Проверяет голосовой узел Discord: TLS с сертификатом для host,
+        WebSocket-рукопожатие (101) и OP_HELLO от голосового сервера.
+
+        Одного TLS недостаточно: прокси может отдать сертификат,
+        но не пропустить WebSocket до голосового бэкенда Discord.
+        """
+        context = ssl.create_default_context()
+        try:
+            with socket.create_connection((ip, 443), timeout=timeout) as raw:
+                with context.wrap_socket(raw, server_hostname=host) as tls:
+                    if not tls.getpeercert():
+                        return False, "нет сертификата"
+                    tls.settimeout(timeout)
+                    key = base64.b64encode(os.urandom(16)).decode("ascii")
+                    request = (
+                        "GET /1/ HTTP/1.1\r\n"
+                        f"Host: {host}\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\n"
+                        "Sec-WebSocket-Version: 13\r\n\r\n"
+                    )
+                    tls.sendall(request.encode("ascii"))
+
+                    data = b""
+                    while b"\r\n\r\n" not in data and len(data) < 16384:
+                        chunk = tls.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+
+                    head, sep, rest = data.partition(b"\r\n\r\n")
+                    if not sep:
+                        return False, "нет ответа WebSocket"
+                    status = head.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+                    parts = status.split()
+                    if len(parts) < 2 or parts[1] != "101":
+                        return False, f"WebSocket: {status}"
+
+                    # OP_HELLO может прийти отдельным пакетом после заголовков.
+                    while not re.search(r'"op"\s*:\s*8', rest.decode("latin-1", "replace")):
+                        try:
+                            chunk = tls.recv(4096)
+                        except socket.timeout:
+                            break
+                        if not chunk:
+                            break
+                        rest += chunk
+                        if len(rest) >= 4096:
+                            break
+                    if not re.search(r'"op"\s*:\s*8', rest.decode("latin-1", "replace")):
+                        return False, "нет OP_HELLO"
+            return True, ""
+        except ssl.SSLError as e:
+            reason = getattr(e, "reason", None) or str(e)
+            return False, f"TLS: {reason}"
+        except OSError as e:
+            return False, str(e)
+
     def test_preset(self, preset: HostsPreset, *, timeout: float = 6.0) -> tuple[bool, str]:
         if not preset.entries:
             return False, "пустой пресет"
         first = preset.entries[0]
+        if preset.probe_kind == "discord_voice":
+            return self.probe_voice(first.host, first.ip, timeout=timeout)
         return self.probe(first.host, first.ip, timeout=timeout)
