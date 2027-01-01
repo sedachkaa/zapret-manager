@@ -25,10 +25,9 @@ from app.version import __version__ as APP_VERSION
 
 WINDOW_TITLE = "Zapret Manager"
 WINDOW_SIZE = "1180x880"
-MIN_SIZE = (1000, 740)
+MIN_SIZE = (1120, 740)
 AUTO_REFRESH_MS = 5000
 WRAPPER_CHECK_INTERVAL = 3600
-MAX_LOG_LINES = 500
 
 CARD_FG = ("gray92", "gray17")
 CARD_BORDER = ("gray80", "gray25")
@@ -85,10 +84,9 @@ class MainWindow(ctk.CTk):
         self.grid_columnconfigure(1, weight=1)
 
         self._build_sidebar()
-        self._build_header()
 
         self.content = ctk.CTkFrame(self, fg_color="transparent")
-        self.content.grid(row=1, column=1, padx=16, pady=(0, 8), sticky="nsew")
+        self.content.grid(row=1, column=1, padx=16, pady=(12, 8), sticky="nsew")
         self.content.grid_rowconfigure(0, weight=1)
         self.content.grid_columnconfigure(0, weight=1)
 
@@ -115,7 +113,7 @@ class MainWindow(ctk.CTk):
         self._build_settings_tab()
         self._build_status_bar()
         self._show_page("zapret")
-        self.set_status(f"Готово. Репозиторий: {cfg.github_repo}")
+        self.set_status("Готово")
 
         self.log("updates", f"=== Сессия запущена: {self._session_start:%Y-%m-%d %H:%M:%S} ===")
         self.log("updates", f"Файл журнала: {self.log_file}")
@@ -196,24 +194,6 @@ class MainWindow(ctk.CTk):
                 btn.configure(fg_color="transparent",
                               text_color=("gray20", "gray85"))
 
-    def _build_header(self) -> None:
-        header = ctk.CTkFrame(self, height=64, corner_radius=0)
-        header.grid(row=0, column=1, sticky="ew")
-        header.grid_columnconfigure(1, weight=1)
-
-        title_block = ctk.CTkFrame(header, fg_color="transparent")
-        title_block.grid(row=0, column=0, padx=20, pady=12, sticky="w")
-        ctk.CTkLabel(title_block, text="Zapret Manager",
-                     font=ctk.CTkFont(size=20, weight="bold")).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(title_block, text="обёртка для zapret-discord-youtube и tg-ws-proxy",
-                     font=ctk.CTkFont(size=11),
-                     text_color=("gray45", "gray60")).grid(row=1, column=0, sticky="w")
-
-        ctk.CTkLabel(header, text=f"v{APP_VERSION}",
-                     font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color=("gray45", "gray60")).grid(
-            row=0, column=2, padx=20, pady=12, sticky="e")
-
     def _build_status_bar(self) -> None:
         bar = ctk.CTkFrame(self, height=32, corner_radius=0, fg_color=("gray88", "gray14"))
         bar.grid(row=2, column=1, sticky="ew")
@@ -276,7 +256,6 @@ class MainWindow(ctk.CTk):
     def _build_zapret_tab(self) -> None:
         tab = self.tab_zapret
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(4, weight=1)
 
         status_card = ctk.CTkFrame(
             tab, corner_radius=12, fg_color=CARD_FG,
@@ -367,13 +346,6 @@ class MainWindow(ctk.CTk):
             btn.grid(row=2, column=col, padx=padx,
                      pady=(0, PAD_CARD), sticky="nsew")
             self.zapret_buttons.append(btn)
-
-        ctk.CTkLabel(tab, text="Журнал", anchor="w",
-                     font=ctk.CTkFont(size=12, weight="bold")).grid(
-            row=3, column=0, padx=PAD_SECTION + 6, pady=(8, 0), sticky="w")
-        self.zapret_log = ctk.CTkTextbox(tab, wrap="word", corner_radius=10)
-        self.zapret_log.grid(row=4, column=0, padx=PAD_SECTION,
-                             pady=(4, PAD_SECTION), sticky="nsew")
 
     def _refresh_zapret_status(self) -> None:
         try:
@@ -477,7 +449,6 @@ class MainWindow(ctk.CTk):
     def _build_tgproxy_tab(self) -> None:
         tab = self.tab_tgproxy
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(3, weight=1)
 
         status_card = ctk.CTkFrame(tab, corner_radius=10, fg_color=CARD_FG,
                                     border_width=1, border_color=CARD_BORDER)
@@ -498,7 +469,7 @@ class MainWindow(ctk.CTk):
             status_card, text="", anchor="w", justify="left",
             text_color=("gray45", "gray60"),
             font=ctk.CTkFont(size=11),
-            wraplength=1000,
+            wraplength=760,
         )
         self.tgproxy_details.grid(row=1, column=0, columnspan=2,
                                    padx=16, pady=(0, 10), sticky="w")
@@ -519,12 +490,6 @@ class MainWindow(ctk.CTk):
                                  font=ctk.CTkFont(size=12, weight="bold"))
             btn.grid(row=0, column=i, padx=4, pady=PAD_BTN, sticky="w")
             self.tgproxy_buttons.append(btn)
-
-        ctk.CTkLabel(tab, text="Журнал:", anchor="w",
-                     font=ctk.CTkFont(size=12, weight="bold")).grid(
-            row=2, column=0, padx=PAD_SECTION + 6, pady=(6, 0), sticky="w")
-        self.tgproxy_log = ctk.CTkTextbox(tab, wrap="word")
-        self.tgproxy_log.grid(row=3, column=0, padx=PAD_SECTION, pady=(4, PAD_SECTION), sticky="nsew")
 
     def _refresh_tgproxy_status(self) -> None:
         running = self.tgproxy.is_running()
@@ -658,13 +623,6 @@ class MainWindow(ctk.CTk):
                                 col=1, current=self.zapret.get_local_version())
         self._make_update_card(cards, key="tgproxy", title="✈  tg-ws-proxy",
                                 col=2, current=self.tgproxy.get_version() or "—")
-
-        ctk.CTkLabel(tab, text="Журнал:", anchor="w",
-                     font=ctk.CTkFont(size=12, weight="bold")).grid(
-            row=2, column=0, padx=PAD_SECTION + 6, pady=(6, 0), sticky="w")
-        self.updates_log = ctk.CTkTextbox(tab, wrap="word", height=200)
-        self.updates_log.grid(row=3, column=0, padx=PAD_SECTION, pady=(4, PAD_SECTION), sticky="nsew")
-        tab.grid_rowconfigure(3, weight=1)
 
     def _make_update_card(self, parent, *, key: str, title: str, col: int, current: str) -> None:
         card = ctk.CTkFrame(parent, corner_radius=10, fg_color=CARD_FG,
@@ -1009,10 +967,14 @@ class MainWindow(ctk.CTk):
     def _build_hosts_tab(self) -> None:
         tab = self.tab_hosts
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(5, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+
+        content = ctk.CTkScrollableFrame(tab, fg_color="transparent")
+        content.grid(row=0, column=0, sticky="nsew")
+        content.grid_columnconfigure(0, weight=1)
 
         status_card = ctk.CTkFrame(
-            tab, corner_radius=10, fg_color=CARD_FG,
+            content, corner_radius=10, fg_color=CARD_FG,
             border_width=1, border_color=CARD_BORDER)
         status_card.grid(row=0, column=0, padx=PAD_SECTION,
                          pady=(PAD_SECTION, 4), sticky="ew")
@@ -1033,7 +995,7 @@ class MainWindow(ctk.CTk):
         self.hosts_details = ctk.CTkLabel(
             status_card, text="", anchor="w", justify="left",
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11),
-            wraplength=1000)
+            wraplength=760)
         self.hosts_details.grid(row=1, column=0, columnspan=2,
                                 padx=16, pady=(0, 8), sticky="w")
 
@@ -1059,7 +1021,7 @@ class MainWindow(ctk.CTk):
                 self.hosts_apply_btn = btn
 
         # ---- Discord ----
-        card, body = self._make_card(tab, title="Discord — вложения и голосовые чаты")
+        card, body = self._make_card(content, title="Discord — вложения и голосовые чаты")
         card.grid(row=1, column=0, padx=PAD_SECTION, pady=4, sticky="ew")
 
         self.hosts_discord_var = ctk.BooleanVar(value=False)
@@ -1071,7 +1033,7 @@ class MainWindow(ctk.CTk):
 
         ctk.CTkLabel(
             body, text=hosts_manager.DISCORD_PRESET.description,
-            anchor="w", justify="left", wraplength=980,
+            anchor="w", justify="left", wraplength=760,
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
             row=1, column=0, padx=4, pady=0, sticky="w")
 
@@ -1114,19 +1076,19 @@ class MainWindow(ctk.CTk):
 
         ctk.CTkLabel(
             body, text=hosts_manager.DISCORD_VOICE_DESCRIPTION,
-            anchor="w", justify="left", wraplength=980,
+            anchor="w", justify="left", wraplength=760,
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
             row=3, column=0, padx=4, pady=0, sticky="w")
 
         self.hosts_discord_voice_test = ctk.CTkLabel(
             body, text="Проверка узлов: TLS + WebSocket OP_HELLO.",
-            anchor="w", justify="left", wraplength=980,
+            anchor="w", justify="left", wraplength=760,
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11))
         self.hosts_discord_voice_test.grid(
             row=4, column=0, padx=4, pady=(2, 0), sticky="w")
 
         # ---- Spotify ----
-        card, body = self._make_card(tab, title="Spotify — обход блокировки")
+        card, body = self._make_card(content, title="Spotify — обход блокировки")
         card.grid(row=2, column=0, padx=PAD_SECTION, pady=4, sticky="ew")
 
         self.hosts_spotify_var = ctk.BooleanVar(value=False)
@@ -1164,7 +1126,7 @@ class MainWindow(ctk.CTk):
 
         self.hosts_spotify_test = ctk.CTkLabel(
             body, text="Проверка покажет, какие IP сейчас отвечают TLS.",
-            anchor="w", justify="left", wraplength=980,
+            anchor="w", justify="left", wraplength=760,
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11))
         self.hosts_spotify_test.grid(row=2, column=0, columnspan=2,
                                      padx=4, pady=(0, 6), sticky="w")
@@ -1175,12 +1137,12 @@ class MainWindow(ctk.CTk):
                   "(Account → Edit personal info) должен совпадать с регионом "
                   "прокси. Чтобы статус появился в Discord, отвяжите и заново "
                   "привяжите Spotify в Manage Apps."),
-            anchor="w", justify="left", wraplength=980,
+            anchor="w", justify="left", wraplength=760,
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
             row=3, column=0, columnspan=2, padx=4, pady=0, sticky="w")
 
         # ---- Как это устроено ----
-        card, body = self._make_card(tab, title="Как это устроено")
+        card, body = self._make_card(content, title="Как это устроено")
         card.grid(row=3, column=0, padx=PAD_SECTION, pady=4, sticky="ew")
         ctk.CTkLabel(
             body,
@@ -1190,16 +1152,9 @@ class MainWindow(ctk.CTk):
                   "резервная копия рядом с файлом (hosts.zm-backup-…), после "
                   "записи сбрасывается DNS-кэш. Для изменения нужны права "
                   "администратора — приложение запрашивает их при старте."),
-            anchor="w", justify="left", wraplength=980,
+            anchor="w", justify="left", wraplength=760,
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
             row=0, column=0, padx=4, pady=0, sticky="w")
-
-        ctk.CTkLabel(tab, text="Журнал:", anchor="w",
-                     font=ctk.CTkFont(size=12, weight="bold")).grid(
-            row=4, column=0, padx=PAD_SECTION + 6, pady=(6, 0), sticky="w")
-        self.hosts_log = ctk.CTkTextbox(tab, wrap="word", height=110)
-        self.hosts_log.grid(row=5, column=0, padx=PAD_SECTION,
-                            pady=(4, PAD_SECTION), sticky="nsew")
 
     def _selected_spotify_preset(self):
         title = self.hosts_spotify_preset.get()
@@ -1516,7 +1471,7 @@ class MainWindow(ctk.CTk):
             body,
             text=("Приложение будет запускаться автоматически при входе в систему. "
                   "Настройка хранится в HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run."),
-            anchor="w", justify="left", wraplength=900,
+            anchor="w", justify="left", wraplength=860,
             text_color=("gray45", "gray60"), font=ctk.CTkFont(size=11)).grid(
             row=1, column=0, padx=4, pady=0, sticky="w")
 
@@ -1585,20 +1540,6 @@ class MainWindow(ctk.CTk):
 
     def log(self, tab: str, message: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
-
-        target = {"zapret": self.zapret_log, "tgproxy": self.tgproxy_log,
-                  "hosts": self.hosts_log, "updates": self.updates_log}.get(tab)
-        if target is not None:
-            target.insert("end", message + "\n")
-            try:
-                total = int(target.index("end-1c").split(".")[0])
-                if total > MAX_LOG_LINES:
-                    target.delete("1.0", f"{total - MAX_LOG_LINES}.0")
-            except Exception:
-                pass
-            target.see("end")
-        else:
-            print(f"[log/{tab}] {message}")
 
         try:
             with self.log_file.open("a", encoding="utf-8") as f:
