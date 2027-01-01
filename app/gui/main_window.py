@@ -850,7 +850,10 @@ class MainWindow(ctk.CTk):
     def _work_update_all(self):
         log: list[str] = []
         try:
-            rel = updater.fetch_latest_release("Flowseal/zapret-discord-youtube")
+            rel = updater.fetch_latest_release(
+                "Flowseal/zapret-discord-youtube",
+                fallback_assets=[("zapret-discord-youtube-{tag_no_v}.zip", "zip")],
+            )
             if rel:
                 self.zapret.stop_before_update()
                 written, skipped = updater.apply_release(

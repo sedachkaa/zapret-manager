@@ -32,6 +32,7 @@ import shutil
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -346,6 +347,24 @@ def is_newer(remote: ReleaseInfo, current_version: str) -> bool:
     return remote.version > cur
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Убирает Authorization при редиректе на другой хост.
+
+    GitHub отдаёт ассеты релизов через 302 на objects.githubusercontent.com.
+    Если тащить туда Bearer-токен, подписанный URL может отвергаться.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_host = urllib.parse.urlparse(req.full_url).netloc.lower()
+        new_host = urllib.parse.urlparse(newurl).netloc.lower()
+        if old_host != new_host:
+            new_req.remove_header("Authorization")
+        return new_req
+
+
 def _download_once(url: str, dest: Path, *, progress_cb=None) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -355,7 +374,8 @@ def _download_once(url: str, dest: Path, *, progress_cb=None) -> Path:
         headers["Authorization"] = f"Bearer {token}"
 
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    opener = urllib.request.build_opener(_SafeRedirectHandler)
+    with opener.open(req, timeout=120) as resp:
         total = int(resp.headers.get("Content-Length", 0) or 0)
         chunk = 64 * 1024
         received = 0
@@ -371,6 +391,11 @@ def _download_once(url: str, dest: Path, *, progress_cb=None) -> Path:
                         progress_cb(received / total * 100)
                     except Exception:
                         pass
+
+    if total and received != total:
+        raise RuntimeError(
+            f"загрузка оборвалась: получено {received} из {total} байт"
+        )
     return dest
 
 
